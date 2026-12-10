@@ -2,7 +2,7 @@
 
 ### Introduce Nasal to Anusvara for scripts lacking nasal letters but having Anusvara/Chandrabindu
 
-import importlib, string
+import importlib, string, functools
 import re
 from functools import reduce
 from . import FallBack as fb
@@ -23,6 +23,14 @@ def retCharList(charList):
     return globals()[charList]
 
 def CrunchSymbols(Part,Script):
+    # The character lists of a script never change at run time, so the joined
+    # list is built once per (Part, Script) and cached. Each call still gets
+    # its own fresh list, so a caller that modifies the result changes nothing else.
+    Symbols = _crunchSymbolsCached(tuple(Part), Script)
+    return list(Symbols) if isinstance(Symbols, list) else Symbols
+
+@functools.lru_cache(maxsize=None)
+def _crunchSymbolsCached(Part,Script):
     ModScript = importlib.import_module(ScriptPath(Script))
     return reduce(lambda x,y : x+y,[getattr(ModScript,Var) for Var in Part])
 

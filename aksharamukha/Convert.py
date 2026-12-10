@@ -6,7 +6,7 @@ import aksharamukha.ScriptMap.EastIndic.SiddhamRanjana as SR
 import aksharamukha.FallBack as FB
 import string
 import re
-from functools import cmp_to_key
+from functools import cmp_to_key, lru_cache
 import json
 from . import gimeltra
 
@@ -34,13 +34,66 @@ def lenSort(x,y):
     else:
         return 0
 
-def convertInter(Strng,Source):
+# The character-pair maps below depend only on the source and target scripts,
+# never on the text, so each is built once per script pair and cached. Building
+# them (about 1,000 pairs, sorted twice) used to happen on every call and was most
+# of the cost of converting a short string. Each map is returned as a tuple so
+# no caller can change the cached copy; it is only ever iterated.
+
+@lru_cache(maxsize=None)
+def _interPairs(Source):
+    """Pairs for convertInter: Source -> the internal script, longest first."""
     ScriptAll = GM.Vowels+GM.Consonants+GM.CombiningSigns+GM.Numerals+GM.Signs+GM.Aytham
     SourceScript = GM.CrunchSymbols(ScriptAll,Source)
     TargetScript = GM.CrunchSymbols(ScriptAll,GM.Inter)
-    ScriptMapAll = sorted(zip(SourceScript,TargetScript),key=cmp_to_key(lenSort))
+    return tuple(sorted(zip(SourceScript,TargetScript),key=cmp_to_key(lenSort)))
 
-    for x,y in ScriptMapAll:
+@lru_cache(maxsize=None)
+def _charPairs(Source,Target,Mode):
+    """Pairs for the main replacement loop of convertScript.
+
+    Mode says which branch of convertScript asks, since each marks some
+    character groups differently:
+    'LatinIndic': Source is the internal script; vowel signs get DepV in front.
+    'IndicIndic': plain pairs.
+    'IndicLatin': Roman consonants get Schwa after, Roman vowels DepV in front.
+    """
+    Schwa = '\uF000'
+    DepV = '\u1E7F'
+    charPairs = []
+    for charList in GM.ScriptAll:
+        # Crunch all related characters into a list
+        SourceScript = GM.CrunchSymbols(GM.retCharList(charList),Source)
+        TargetScript = GM.CrunchSymbols(GM.retCharList(charList),Target)
+        if Mode == 'LatinIndic' and charList == 'VowelSigns':
+            # Add DepVSign to all VowelSigns to differentiate from Independent Vowels
+            SourceScript = [DepV+x for x in GM.CrunchSymbols(GM.VowelSigns,Source)]
+        elif Mode == 'IndicLatin' and charList == 'Consonants':
+            # Add Schwa to all Roman consonants. Basically, the Roman script is "Indianized"
+            TargetScript = [x+Schwa for x in GM.CrunchSymbols(GM.Consonants,Target)]
+        elif Mode == 'IndicLatin' and charList == 'Vowels':
+            # Add DepVSign to all Independent vowel to differentiate from vowel sign.
+            TargetScript = [DepV+x for x in GM.CrunchSymbols(GM.Vowels,Target)]
+        # Create a Tuple for the conversion pair
+        ScriptMap = list(zip(SourceScript,TargetScript))
+        # Sort the mapping in descending order. Longer Characters are to be replaced first. ऍˇ > ऍ
+        ScriptMap.sort(reverse=True)
+        charPairs = charPairs + ScriptMap
+    # Sort based on Length - Longest first
+    return tuple(sorted(charPairs,key=cmp_to_key(lenSort)))
+
+def _hasOm(sOm,Strng):
+    """True if the Om pattern can match anywhere in Strng.
+
+    Every Om substitution in convertScript needs sOm to match somewhere, so when
+    it can't, all of them can be skipped. The four big punctuation patterns
+    cost tens of milliseconds on a long text even when there is no Om in it.
+    sOm is used as a regex there (Velthuis 'o.m'), so it is tested as one here too.
+    """
+    return re.search(sOm, Strng) is not None
+
+def convertInter(Strng,Source):
+    for x,y in _interPairs(Source):
         Strng = Strng.replace(x,y)
 
     #print(Strng)
@@ -80,17 +133,18 @@ def convertScript(Strng,Source,Target):
 
         sOm, tOm = GM.CrunchList('OmMap', Source)[0],GM.CrunchList('OmMap', Target)[0]
 
-        Strng = re.sub(punc + sOm + punc, r'\1' + tOm + r'\2', Strng)
-        Strng = re.sub('^' + sOm + punc, tOm + r'\1', Strng)
-        Strng = re.sub(punc + sOm + '$', r'\1' + tOm, Strng)
-        Strng = re.sub('^' + sOm + '$', tOm, Strng)
+        if _hasOm(sOm, Strng):
+            Strng = re.sub(punc + sOm + punc, r'\1' + tOm + r'\2', Strng)
+            Strng = re.sub('^' + sOm + punc, tOm + r'\1', Strng)
+            Strng = re.sub(punc + sOm + '$', r'\1' + tOm, Strng)
+            Strng = re.sub('^' + sOm + '$', tOm, Strng)
 
-        punc = '(\s)'
+            punc = '(\s)'
 
-        Strng = re.sub(punc + sOm + punc, r'\1' + tOm + r'\2', Strng)
-        Strng = re.sub('^' + sOm + punc, tOm + r'\1', Strng)
-        Strng = re.sub(punc + sOm + '$', r'\1' + tOm, Strng)
-        Strng = re.sub('^' + sOm + '$', tOm, Strng)
+            Strng = re.sub(punc + sOm + punc, r'\1' + tOm + r'\2', Strng)
+            Strng = re.sub('^' + sOm + punc, tOm + r'\1', Strng)
+            Strng = re.sub(punc + sOm + '$', r'\1' + tOm, Strng)
+            Strng = re.sub('^' + sOm + '$', tOm, Strng)
 
         SourceOld = Source
 
@@ -105,23 +159,7 @@ def convertScript(Strng,Source,Target):
         Strng = Strng.replace("ṿ×_","ṿ")
 
         ha = GM.CrunchSymbols(GM.Consonants,Source)[32]
-        charPairs=[]
-
-        for charList in GM.ScriptAll:
-            # Crunch all related characters into a list
-            TargetScript = GM.CrunchSymbols(GM.retCharList(charList),Target)
-            if charList == 'VowelSigns':
-                # Add DepVSign to all VowelSigns to differentiate from Independent Vowels
-                SourceScript = [DepV+x for x in GM.CrunchSymbols(GM.VowelSigns,Source)]
-            else:
-                SourceScript = GM.CrunchSymbols(GM.retCharList(charList),Source)
-            # Create a Tuple for the conversion pair
-            ScriptMap = list(zip(SourceScript,TargetScript))
-            # Sort the mapping in descending order. Longer Characters are to be replaced first. ऍˇ > ऍ
-            ScriptMap.sort(reverse=True);
-            charPairs= charPairs + ScriptMap
-
-        charPairs = sorted(charPairs,key=cmp_to_key(lenSort))
+        charPairs = _charPairs(Source, Target, 'LatinIndic')
 
         # Perform replacement sequentially for each character group
         for x,y in charPairs:
@@ -184,7 +222,7 @@ def convertScript(Strng,Source,Target):
 
         sOm, tOm = GM.CrunchList('OmMap', Source)[0],GM.CrunchList('OmMap', Target)[0]
 
-        if len(sOm) != 1:
+        if len(sOm) != 1 and _hasOm(sOm, Strng):
             Strng = re.sub(punc + sOm + punc, r'\1' + tOm + r'\2', Strng)
             Strng = re.sub('^' + sOm + punc, tOm + r'\1', Strng)
             Strng = re.sub(punc + sOm + '$', r'\1' + tOm, Strng)
@@ -193,19 +231,7 @@ def convertScript(Strng,Source,Target):
         if len(sOm) == 1:
             Strng = Strng.replace(sOm, tOm)
 
-        # Iterate for each character group
-        for charList in GM.ScriptAll:
-            # Crunch all related characters into a list
-            SourceScript = GM.CrunchSymbols(GM.retCharList(charList),Source)
-            TargetScript = GM.CrunchSymbols(GM.retCharList(charList),Target)
-            # Create a Tuple for the conversion pair
-            ScriptMap = list(zip(SourceScript,TargetScript))
-            # Sort the mapping in descending order. why ?
-            ScriptMap.sort(reverse=True)
-            charPairs= charPairs + ScriptMap
-
-        #Sort based on Length - Longest first
-        charPairs = sorted(charPairs,key=cmp_to_key(lenSort))
+        charPairs = _charPairs(Source, Target, 'IndicIndic')
 
         #print(Strng)
 
@@ -237,25 +263,7 @@ def convertScript(Strng,Source,Target):
 
         Strng = Strng.replace(sOm, tOm)
 
-        # Iterate for each character group
-        for charList in GM.ScriptAll:
-            # Crunch all related characters into a list
-            SourceScript = GM.CrunchSymbols(GM.retCharList(charList),Source)
-            if charList == 'Consonants':
-                # Add Schwa to all Roman consonants. Basically, the Roman script is "Indianized"
-                TargetScript = [x+Schwa for x in GM.CrunchSymbols(GM.Consonants,Target)]
-            elif charList == 'Vowels':
-                # Add DepVSign to all Independent vowel to differentiate from vowel sign.
-                TargetScript = [DepV+x for x in GM.CrunchSymbols(GM.Vowels,Target)]
-            else:
-                TargetScript = GM.CrunchSymbols(GM.retCharList(charList),Target)
-            # Create a Tuple for the conversion pair
-            ScriptMap = list(zip(SourceScript,TargetScript))
-            # Sort the mapping in descending order. Longer Characters are to be replaced first. ऍˇ > ऍ
-            ScriptMap.sort(reverse=True);
-            charPairs= charPairs + ScriptMap
-
-        charPairs = sorted(charPairs,key=cmp_to_key(lenSort))
+        charPairs = _charPairs(Source, Target, 'IndicLatin')
 
         # special case just for roman semitic
         if Source == 'RomanSemitic':
