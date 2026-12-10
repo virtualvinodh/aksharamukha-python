@@ -566,16 +566,37 @@ def _load_data(file_path):
         data_loaded = yaml.safe_load(stream)
     return data_loaded
 
+@functools.lru_cache(maxsize=None)
+def _option_names():
+    """Names of the functions in PreProcess and PostProcess, which are the valid options.
+
+    Listing a module's functions with inspect.getmembers walks the whole module
+    and took about 0.15 ms; it used to run twice on every conversion. The modules
+    don't change at run time, so the names are listed once.
+    """
+    preOptionList = tuple(name for name, _ in getmembers(PreProcess, isfunction))
+    postOptionList = tuple(name for name, _ in getmembers(PostProcess, isfunction))
+    return preOptionList, postOptionList
+
+@functools.lru_cache(maxsize=None)
+def _script_names_by_lower():
+    """Map each lower-cased Indic or Latin script name to its proper spelling.
+
+    Lets process_default accept 'devanagari' for 'Devanagari' without lower-casing
+    every script name on every call. Where two names differ only in case, the
+    first in the list wins, as before.
+    """
+    names = {}
+    for script_id in GeneralMap.IndicScripts + GeneralMap.LatinScripts:
+        names.setdefault(script_id.lower(), script_id)
+    return names
+
 def convert_default(src, tgt, txt, nativize = True, post_options = [], pre_options = []):
     data_loaded = _load_data("/yaml/aksharamukha-scripts.yaml")
 
     scriptList = GeneralMap.IndicScripts + GeneralMap.LatinScripts + GeneralMap.SemiticScripts
 
-    preOptionList = list(map(lambda x: x[0], getmembers(PreProcess, isfunction)))
-    preOptionListLower = list(map(lambda x: x.lower(), preOptionList))
-
-    postOptionList = list(map(lambda x: x[0], getmembers(PostProcess, isfunction)))
-    postOptionListLower = list(map(lambda x: x.lower(), postOptionList))
+    preOptionList, postOptionList = _option_names()
 
     post_options = [option_id for option in post_options for option_id in postOptionList if option.lower() == option_id.lower()]
     pre_options = [option_id for option in pre_options for option_id in preOptionList if option.lower() == option_id.lower()]
@@ -605,18 +626,17 @@ def convert_default(src, tgt, txt, nativize = True, post_options = [], pre_optio
     return convert(src, tgt, txt, nativize, pre_options, post_options)
 
 def process_default(src, tgt, txt, nativize, post_options, pre_options):
-    scriptList = GeneralMap.IndicScripts + GeneralMap.LatinScripts
-    scriptListLower = list(map(lambda x: x.lower(), scriptList))
+    scriptNames = _script_names_by_lower()
 
     if src == 'autodetect':
         src = auto_detect(txt)
         #print('The autodetection is ' + src)
         pre_options = detect_preoptions(txt, src)
-    elif src.lower() in scriptListLower:
-        src = [script_id for script_id in scriptList if src.lower() == script_id.lower()][0]
+    elif src.lower() in scriptNames:
+        src = scriptNames[src.lower()]
 
-    if tgt.lower() in scriptListLower:
-        tgt = [script_id for script_id in scriptList if tgt.lower() == script_id.lower()][0]
+    if tgt.lower() in scriptNames:
+        tgt = scriptNames[tgt.lower()]
 
     return convert_default(src, tgt, txt, nativize, post_options, pre_options)
 
