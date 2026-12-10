@@ -2623,10 +2623,13 @@ def FixDevanagari(Strng, reverse=False):
 
         #Strng = Strng.replace('अʼ', 'ॳ').replace('आʼ', 'ॴ')
 
-        ListC ='|'.join(GM.CrunchSymbols(GM.Consonants,'Devanagari'))
+        # Both steps need 'ʼ' in the text. The consonant regex costs tens of
+        # milliseconds on a long text even when there is none, so skip it then.
+        if 'ʼ' in Strng:
+            ListC ='|'.join(GM.CrunchSymbols(GM.Consonants,'Devanagari'))
 
-        Strng = re.sub('(' + ListC + ')' + 'ʼ', r'\1' + '\u093A', Strng)
-        Strng = Strng.replace('\u093Eʼ','\u093B')
+            Strng = re.sub('(' + ListC + ')' + 'ʼ', r'\1' + '\u093A', Strng)
+            Strng = Strng.replace('\u093Eʼ','\u093B')
 
     else:
         # remove schwa accent
